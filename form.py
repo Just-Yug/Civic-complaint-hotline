@@ -1,6 +1,7 @@
 """Text based required-field logic for a civic complaint."""
 
 import string
+import re
 
 
 def _normalize_yes_no(answer):
@@ -22,14 +23,14 @@ class ComplaintForm:
         "since_when",
         "consent",
     )
-    PROBLEM_TYPES = ("water supply", "garbage", "streetlight")
+    PROBLEM_TYPES = ("water supply", "garbage", "streetlight", "other")
     PROMPTS = {
         "name": "What is your name?",
         "phone": "What phone number should we use?",
         "city": "Which city is the complaint about?",
         "area": "Which area or ward is it in?",
         "landmark": "What nearby landmark can help locate it?",
-        "problem_type": "Is it about water supply, garbage, or a streetlight?",
+        "problem_type": "What kind of problem is it: water supply, garbage, streetlight, or other?",
         "description": "Please describe the problem.",
         "since_when": "Since when has this been happening?",
         "consent": "Do you clearly agree to file this complaint? Please say yes.",
@@ -65,7 +66,13 @@ class ComplaintForm:
             raise ValueError(f"{field} cannot be empty")
 
         value = answer.strip()
-        if field == "problem_type":
+        if field == "phone":
+            compact_phone = value.replace(" ", "")
+            if compact_phone.startswith("+91"):
+                compact_phone = compact_phone[3:]
+            if not re.fullmatch(r"[0-9]{10}", compact_phone):
+                raise ValueError("Phone must have 10 digits, with optional +91 and spaces")
+        elif field == "problem_type" and value.casefold() != "unknown":
             value = value.casefold()
             if value not in self.PROBLEM_TYPES:
                 options = ", ".join(self.PROBLEM_TYPES)

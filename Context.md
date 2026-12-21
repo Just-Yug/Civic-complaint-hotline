@@ -53,9 +53,9 @@ The long-term vision is one national hotline run for the government, sending eac
 
 ### Version one
 
-- One city: **confirm with owner**
+- One city: Mumbai
 - Two languages: English and Hindi (**confirm with owner**)
-- Three problem types: water supply, garbage, streetlights
+- Problem types: water supply, garbage, streetlight, other
 - Status check by reference number
 - Repeat complaints grouped
 
@@ -73,11 +73,11 @@ Samadhan Didi is the government’s voice chatbot on its CPGRAMS grievance porta
 4. Ask only for what is still missing, one question at a time.
 5. Read the whole complaint back and ask if it is right.
 6. Apply corrections and read the changed part again.
-7. On a clear yes, file it and say the reference number slowly, twice.
+7. Ask the caller to say yes to file, say what to change, or say cancel. Only the caller’s clear yes after read-back is consent. Saving and reference numbers are Slice 4; do not claim a complaint was filed in Slice 2.
 
 ### Form fields
 
-Compare these with one real municipal complaint form before Slice 2, and adjust.
+Checked the Brihanmumbai Municipal Corporation’s civic-complaint information for Mumbai. Its dynamic registration form timed out in the available page copy, so retain the project fields below and require values to come from the caller’s words.
 
 | Field | Required | Note |
 | --- | --- | --- |
@@ -86,8 +86,8 @@ Compare these with one real municipal complaint form before Slice 2, and adjust.
 | City | Yes |  |
 | Area or ward | Yes | Ward number optional |
 | Landmark | Yes | Easier than a full address |
-| Problem type | Yes | Water, garbage, streetlight |
-| Description | Yes | Caller’s own words, plus an English summary |
+| Problem type | Yes | Water supply, garbage, streetlight, other |
+| Description | Yes | Caller’s own words, plus a short English summary |
 | Since when | Yes |  |
 | Urgency | No | Set by simple rules |
 | Consent to file | Yes | Must be a clear yes |
@@ -99,11 +99,11 @@ Compare these with one real municipal complaint form before Slice 2, and adjust.
 | Twilio number | Receives the call | A number the hackathon credit can buy |
 | Conversation Relay | Speech to text, text to speech, interruptions | Required hackathon technology |
 | Our server | Holds the form and decides the next question | Python, starting from Twilio’s Gemini starter |
-| AI model | Pulls details out of speech and words the replies | Gemini; check free tier limits first |
+| AI model | Pulls details out of speech and words the replies | Gemini Flash-Lite free tier for text; confirm active project limits in AI Studio |
 | Google Sheet | Stores complaints | Written to through a small Google Apps Script web address |
 | ngrok | Lets Twilio reach your computer during development | Free tier to start |
 
-The code, not the AI, keeps the list of fields and decides what is still missing. The AI must not invent a value. A complaint is filed only after the caller confirms.
+The code, not the AI, keeps the list of fields and decides what is still missing. Gemini returns JSON only; code checks every value against caller words before saving it. The AI never sets consent. A complaint is filed only after the caller confirms; actual saving is Slice 4.
 
 ### Spreadsheet
 
@@ -133,11 +133,15 @@ Check: tests pass, and you can complete a complaint by typing.
 
 ### Slice 2: AI understanding in text
 
-- [ ] Extract several fields from one sentence.
-- [ ] Handle corrections, off-topic remarks and “I don’t know”.
-- [ ] Read-back and confirmation.
+- [ ] Use Python standard-library `urllib` with `GEMINI_API_KEY` from `.env` and one model setting for the current free Flash-Lite model.
+- [ ] Extract every explicit field in the caller’s sentence; use exact caller-word evidence and validate phone as 10 digits with optional `+91` and spaces.
+- [ ] Ask only for missing fields, one at a time. Accept water supply, garbage, streetlight, or other without forcing a category.
+- [ ] Keep the caller’s description and add a short English summary.
+- [ ] Handle corrections, off-topic remarks, “I don’t know”, cancel, and danger to life. If AI fails or reaches its limit, switch to manual one-field-at-a-time questions without retrying.
+- [ ] Read all details back. Only a caller’s clear yes after read-back is consent; saving is not part of Slice 2.
+- [ ] Keep unit tests offline with a fake AI. Add a separate script for ten fictional conversations using the real model, spaced to respect free limits, and print expected and actual fields.
 
-Check: ten typed test conversations give correct fields with nothing invented.
+Check: existing tests pass; fake-AI tests cover the rules; the separate ten-case model script shows expected and actual values without real personal details.
 
 ### Slice 3: phone call
 
@@ -221,6 +225,7 @@ A resident calls in Hindi about a broken water pipe, corrects the landmark halfw
 | 21 December 2026 | Track 1, civic complaint hotline | Clear group helped; manageable for a beginner |
 | 21 December 2026 | Spreadsheet in place of a government system | Safe to demo and easy to view |
 | 21 December 2026 | Slice 1 uses a Python text form with explicit consent | Keeps required-field flow deterministic and prevents filing without a clear yes |
+| 22 December 2026 | Slice 2 is typed text only, with caller-controlled consent and manual fallback | Owner’s prompt replaces the earlier Slice 2 flow; fake-AI tests avoid network and ten fictional live-model checks are separate |
 
 ## Twilio setup: who does what
 
