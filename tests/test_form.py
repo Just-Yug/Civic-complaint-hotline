@@ -45,16 +45,30 @@ class ComplaintFormTests(unittest.TestCase):
         self.assertTrue(form.ready_to_file)
         self.assertIsNone(form.next_field)
 
-    def test_no_at_consent_stops_and_does_not_mark_form_ready(self):
-        answers = self.completed_answers(consent="no")
-        output = StringIO()
+    def test_no_variants_at_consent_stop_and_do_not_mark_form_ready(self):
+        for answer in ("no", "No."):
+            with self.subTest(answer=answer):
+                output = StringIO()
+                answers = self.completed_answers(consent=answer)
 
-        with patch("builtins.input", side_effect=answers), redirect_stdout(output):
-            form = run_text_form()
+                with patch("builtins.input", side_effect=answers), redirect_stdout(output):
+                    form = run_text_form()
 
-        self.assertFalse(form.ready_to_file)
-        self.assertIn("Nothing was filed", output.getvalue())
-        self.assertNotIn("Please try again", output.getvalue())
+                self.assertFalse(form.ready_to_file)
+                self.assertIn("Nothing was filed", output.getvalue())
+                self.assertNotIn("Please try again", output.getvalue())
+
+    def test_yes_variants_at_consent_complete_the_form(self):
+        for answer in ("yes", "Yes."):
+            with self.subTest(answer=answer):
+                output = StringIO()
+                answers = self.completed_answers(consent=answer)
+
+                with patch("builtins.input", side_effect=answers), redirect_stdout(output):
+                    form = run_text_form()
+
+                self.assertTrue(form.ready_to_file)
+                self.assertIn("Consent was given", output.getvalue())
 
     def test_unclear_consent_asks_again(self):
         answers = self.completed_answers(consent="maybe") + ["yes"]
@@ -69,8 +83,9 @@ class ComplaintFormTests(unittest.TestCase):
 
     def test_ctrl_c_ends_without_a_traceback(self):
         output = StringIO()
+        answers = self.completed_answers()[:-1] + [KeyboardInterrupt()]
 
-        with patch("builtins.input", side_effect=KeyboardInterrupt), redirect_stdout(output):
+        with patch("builtins.input", side_effect=answers), redirect_stdout(output):
             form = run_text_form()
 
         self.assertFalse(form.ready_to_file)
@@ -78,8 +93,9 @@ class ComplaintFormTests(unittest.TestCase):
 
     def test_end_of_input_ends_without_a_traceback(self):
         output = StringIO()
+        answers = self.completed_answers()[:-1] + [EOFError()]
 
-        with patch("builtins.input", side_effect=EOFError), redirect_stdout(output):
+        with patch("builtins.input", side_effect=answers), redirect_stdout(output):
             form = run_text_form()
 
         self.assertFalse(form.ready_to_file)

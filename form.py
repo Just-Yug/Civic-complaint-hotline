@@ -1,5 +1,12 @@
 """Text based required-field logic for a civic complaint."""
 
+import string
+
+
+def _normalize_yes_no(answer):
+    """Remove surrounding spaces and ASCII punctuation before comparing consent."""
+    return answer.strip(string.whitespace + string.punctuation).casefold()
+
 
 class ComplaintForm:
     """Collect complaint details and require explicit filing consent."""
@@ -64,7 +71,8 @@ class ComplaintForm:
                 options = ", ".join(self.PROBLEM_TYPES)
                 raise ValueError(f"Choose one of: {options}")
         elif field == "consent":
-            if value.casefold() != "yes":
+            value = _normalize_yes_no(value)
+            if value != "yes":
                 raise ValueError("Consent must be a clear yes")
             value = "yes"
 
@@ -89,7 +97,7 @@ def run_text_form():
             print("Input stopped. Nothing was filed. Goodbye.")
             return form
 
-        if field == "consent" and answer.strip().casefold() == "no":
+        if field == "consent" and _normalize_yes_no(answer) == "no":
             print("Understood. Nothing was filed. Goodbye.")
             return form
 
