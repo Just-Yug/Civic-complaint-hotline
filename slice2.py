@@ -1,51 +1,16 @@
 """Slice 2 typed complaint conversation with guarded Gemini REST extraction."""
 
-import json
 import re
 import string
-from pathlib import Path
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
 
+from ai_provider import call_ai
 from form import ComplaintForm
 
 
-MODEL_NAME = "gemini-3.5-flash-lite"
 CITY = "Mumbai"
-API_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL_NAME}:generateContent"
 EXTRACT_FIELDS = (
     "name", "phone", "city", "area", "landmark", "problem_type", "description", "since_when"
 )
-INTENTS = ("complaint", "off_topic", "dont_know", "urgent_danger")
-RESPONSE_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "intent": {"type": "string", "enum": list(INTENTS)},
-        "updates": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "field": {"type": "string", "enum": list(EXTRACT_FIELDS)},
-                    "value": {"type": "string"},
-                    "evidence": {"type": "string"},
-                },
-                "required": ["field", "value", "evidence"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    "required": ["intent", "updates"],
-    "additionalProperties": False,
-}
-SYSTEM_PROMPT = """Return JSON only in the supplied schema. Extract every field explicitly
-present in the latest caller sentence. Never guess. Each update needs exact quote
-evidence from that sentence. Preserve the caller's own words for description and
-since_when. Normalize problem_type only to water supply, garbage, streetlight,
-or other, and only when the caller's words support it. Do not set consent. Classify
-off-topic replies, explicit I don't know, and immediate danger to life separately.
-For danger to life use urgent_danger. Current values are context for corrections;
-return only fields stated or corrected in the latest sentence."""
 LABELS = {
     "name": "Name",
     "phone": "Phone",
@@ -61,19 +26,6 @@ LABELS = {
 
 def normalize_yes_no(text):
     return text.strip(string.whitespace + string.punctuation).casefold()
-
-
-def load_api_key(env_path=".env"):
-    """Read GEMINI_API_KEY without displaying it."""
-    path = Path(env_path)
-    if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            stripped = line.strip()
-            if stripped.startswith("GEMINI_API_KEY="):
-                value = stripped.split("=", 1)[1].strip().strip("\"'")
-                if value:
-                    return value
-    raise RuntimeError("GEMINI_API_KEY is missing from .env")
 
 
 def validate_phone(value):
@@ -111,63 +63,18 @@ def update_is_supported(update, message):
     return True
 
 
-class GeminiExtractor:
-    """Use the standard-library HTTP client and ask Gemini for JSON only."""
-
-    def __init__(self, api_key=None, timeout=30):
-        self.api_key = api_key if api_key is not None else load_api_key()
-        self.timeout = timeout
-
-    def extract(self, message, current_answers):
-        context = {key: val for key, val in current_answers.items() if key not in ("name", "phone", "consent")}
-        prompt = (
-            f"{SYSTEM_PROMPT}\n\nAccepted details for correction context: "
-            f"{json.dumps(context, ensure_ascii=False)}\n\nLatest caller sentence: {message}"
-        )
-        payload = {
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "responseMimeType": "application/json",
-                "responseJsonSchema": RESPONSE_SCHEMA,
-                "temperature": 0,
-                "maxOutputTokens": 512,
-            },
-        }
-        request = Request(
-            API_URL,
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json", "x-goog-api-key": self.api_key},
-            method="POST",
-        )
-        try:
-            with urlopen(request, timeout=self.timeout) as response:
-                body = json.loads(response.read().decode("utf-8"))
-        except (HTTPError, URLError, TimeoutError, json.JSONDecodeError, UnicodeError) as error:
-            raise RuntimeError("Gemini request failed") from error
-        try:
-            result = json.loads(body["candidates"][0]["content"]["parts"][0]["text"])
-        except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
-            raise RuntimeError("Gemini did not return valid JSON") from error
-        if (
-            not isinstance(result, dict)
-            or result.get("intent") not in INTENTS
-            or not isinstance(result.get("updates"), list)
-        ):
-            raise RuntimeError("Gemini returned JSON that does not match the expected fields")
-        return result
-
-
 class Slice2Conversation:
     """Manage extraction, missing answers, read-back, and caller-only consent."""
 
-    def __init__(self, extractor):
-        self.extractor = extractor
+    def __init__(self, ai_function=call_ai):
+        self.ai_function = ai_function
         self.form = ComplaintForm()
         self.summary = ""
         self.awaiting_confirmation = False
         self.confirmed = False
         self.stopped = False
-        self.ai_enabled = extractor is not None
+        self.ai_enabled = ai_function is not None
+        self.ai_call_count = 0
         self.pending_field = "description"
         self.idk_count = {}
         self.manual_correction_fields = None
@@ -201,8 +108,26 @@ class Slice2Conversation:
         if not self.ai_enabled:
             return self._manual_answer(message)
 
+        # Exact answers to a direct question and simple corrections are code-readable.
+        if (self.pending_field != "consent"
+                and (self.pending_field != "description" or self.form.answers)):
+            direct = self._direct_value(self.pending_field, message)
+            if direct is not None:
+                self._save_manual_value(self.pending_field, direct)
+                return self._next_prompt()
+            if self.pending_field == "phone":
+                return "Phone must have 10 digits, optionally with +91 and spaces. Please answer again.\n" + self._field_prompt("phone")
+            if self.pending_field == "city":
+                return f"This prototype is for {CITY}. Which city is the complaint in?"
+        if self.pending_field == "consent":
+            correction = self._parse_correction(message)
+            if correction:
+                self.form.set_answer(*correction)
+                self._refresh_summary()
+                return self._next_prompt()
         try:
-            result = self.extractor.extract(message, dict(self.form.answers))
+            self.ai_call_count += 1
+            result = self.ai_function(message, dict(self.form.answers))
         except RuntimeError:
             self.ai_enabled = False
             if self.awaiting_confirmation:
@@ -229,6 +154,32 @@ class Slice2Conversation:
 
         self.idk_count.pop(asked_field, None)
         return self._next_prompt()
+
+    def _direct_value(self, field, message):
+        value = message.strip()
+        if not value:
+            return None
+        if field == "phone":
+            return value if validate_phone(value) else None
+        if field == "city":
+            return CITY if value.casefold() == CITY.casefold() else None
+        if field == "problem_type":
+            return value.casefold() if value.casefold() in ComplaintForm.PROBLEM_TYPES else None
+        return value
+
+    def _parse_correction(self, message):
+        match = re.fullmatch(r"\s*(?:change|set)\s+(name|phone|city|area|landmark|problem type|description|since when)\s+to\s+(.+?)\s*[.!]?\s*", message, re.I)
+        if not match:
+            return None
+        field = match.group(1).casefold().replace(" ", "_")
+        value = match.group(2).strip()
+        if field == "phone" and not validate_phone(value):
+            return None
+        if field == "city" and value.casefold() != CITY.casefold():
+            return None
+        if field == "problem_type" and value.casefold() not in ComplaintForm.PROBLEM_TYPES:
+            return None
+        return field, value.casefold() if field == "problem_type" else value
 
     def _apply_updates(self, message, updates):
         for update in updates:
@@ -401,18 +352,9 @@ def is_dont_know(message):
     return text in ("i don't know", "i dont know", "i do not know", "don't know", "dont know")
 
 
-def run_text_conversation(extractor=None):
+def run_text_conversation(ai_function=call_ai):
     """Run one typed prototype complaint; no real complaint is filed."""
-    startup_note = ""
-    if extractor is None:
-        try:
-            extractor = GeminiExtractor()
-        except RuntimeError:
-            startup_note = "The text helper is unavailable. I will ask each detail directly."
-    conversation = Slice2Conversation(extractor)
-    if startup_note:
-        conversation.ai_enabled = False
-        print(startup_note)
+    conversation = Slice2Conversation(ai_function)
     print(conversation.first_prompt)
     while not conversation.confirmed and not conversation.stopped:
         try:
@@ -422,6 +364,7 @@ def run_text_conversation(extractor=None):
             print("Conversation stopped. Nothing was filed.")
             break
         print(conversation.respond(message))
+    print(f"AI calls: {conversation.ai_call_count}")
     return conversation
 
 

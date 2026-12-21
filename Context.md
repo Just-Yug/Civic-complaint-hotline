@@ -140,6 +140,7 @@ Check: tests pass, and you can complete a complaint by typing.
 - [ ] Handle corrections, off-topic remarks, “I don’t know”, cancel, and danger to life. If AI fails or reaches its limit, switch to manual one-field-at-a-time questions without retrying.
 - [ ] Read all details back. Only a caller’s clear yes after read-back is consent; saving is not part of Slice 2.
 - [ ] Keep unit tests offline with a fake AI. Add a separate script for ten fictional conversations using the real model, spaced to respect free limits, and print expected and actual fields.
+- AI network requests live only in `ai_provider.py` behind `call_ai()`. Form logic uses code for clear yes/no, cancel, danger, direct field answers, and simple corrections; it calls AI only for initial extraction or answers it cannot classify locally. Conversation call counts are displayed in terminal runs and per case in the live script.
 
 Check: existing tests pass; fake-AI tests cover the rules; the separate ten-case model script shows expected and actual values without real personal details.
 
@@ -225,7 +226,7 @@ A resident calls in Hindi about a broken water pipe, corrects the landmark halfw
 | 21 December 2026 | Track 1, civic complaint hotline | Clear group helped; manageable for a beginner |
 | 21 December 2026 | Spreadsheet in place of a government system | Safe to demo and easy to view |
 | 21 December 2026 | Slice 1 uses a Python text form with explicit consent | Keeps required-field flow deterministic and prevents filing without a clear yes |
-| 22 December 2026 | Slice 2 is typed text only, with caller-controlled consent and manual fallback | Owner’s prompt replaces the earlier Slice 2 flow; fake-AI tests avoid network and ten fictional live-model checks are separate |
+| 22 December 2026 | Slice 2 keeps Gemini behind `ai_provider.call_ai()` and handles simple answers in code | Provider and model changes stay in one module; fake tests count AI calls, while ten fictional live checks report per-case counts |
 
 ## Twilio setup: who does what
 

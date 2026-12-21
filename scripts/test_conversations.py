@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from slice2 import GeminiExtractor, Slice2Conversation  # noqa: E402
+from slice2 import Slice2Conversation  # noqa: E402
 
 
 CASES = [
@@ -89,27 +89,19 @@ CASES = [
 ]
 
 
-class OneReply:
-    def __init__(self, response):
-        self.response = response
-
-    def extract(self, message, current_answers):
-        return self.response
-
-
 def run():
-    extractor = GeminiExtractor()
     passed = 0
+    total_ai_calls = 0
     for index, (message, expected) in enumerate(CASES, start=1):
         try:
-            response = extractor.extract(message, {})
+            conversation = Slice2Conversation()
+            conversation.respond(message)
         except RuntimeError:
             print(f"Case {index}: API failed. Stopped without retrying.")
             return 1
 
-        conversation = Slice2Conversation(OneReply(response))
-        conversation.respond(message)
         actual = dict(conversation.form.answers)
+        total_ai_calls += conversation.ai_call_count
         actual["summary"] = conversation.summary
         expected_with_summary = dict(expected)
         expected_with_summary["summary"] = f"{expected['problem_type'].capitalize()} issue reported."
@@ -119,10 +111,12 @@ def run():
         print("Expected:", json.dumps(expected_with_summary, ensure_ascii=False))
         print("Actual:  ", json.dumps(actual, ensure_ascii=False))
         print("Match:   ", "yes" if matches else "no")
+        print(f"AI calls: {conversation.ai_call_count}")
         if index < len(CASES):
             time.sleep(15)
 
     print(f"Matched {passed} of {len(CASES)} made-up conversations.")
+    print(f"Total AI calls: {total_ai_calls}")
     return 0 if passed == len(CASES) else 1
 
 
