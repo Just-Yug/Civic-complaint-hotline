@@ -220,6 +220,7 @@ A resident calls in Hindi about a broken water pipe, corrects the landmark halfw
 | --- | --- | --- |
 | 21 December 2026 | Track 1, civic complaint hotline | Clear group helped; manageable for a beginner |
 | 21 December 2026 | Spreadsheet in place of a government system | Safe to demo and easy to view |
+| 21 December 2026 | Slice 1 uses a Python text form with explicit consent | Keeps required-field flow deterministic and prevents filing without a clear yes |
 
 ## Twilio setup: who does what
 
