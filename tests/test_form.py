@@ -1,6 +1,9 @@
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from unittest.mock import patch
 
-from form import ComplaintForm
+from form import ComplaintForm, run_text_form
 
 
 class ComplaintFormTests(unittest.TestCase):
@@ -42,21 +45,67 @@ class ComplaintFormTests(unittest.TestCase):
         self.assertTrue(form.ready_to_file)
         self.assertIsNone(form.next_field)
 
+    def test_no_at_consent_stops_and_does_not_mark_form_ready(self):
+        answers = self.completed_answers(consent="no")
+        output = StringIO()
+
+        with patch("builtins.input", side_effect=answers), redirect_stdout(output):
+            form = run_text_form()
+
+        self.assertFalse(form.ready_to_file)
+        self.assertIn("Nothing was filed", output.getvalue())
+        self.assertNotIn("Please try again", output.getvalue())
+
+    def test_unclear_consent_asks_again(self):
+        answers = self.completed_answers(consent="maybe") + ["yes"]
+        output = StringIO()
+
+        with patch("builtins.input", side_effect=answers), redirect_stdout(output):
+            form = run_text_form()
+
+        self.assertTrue(form.ready_to_file)
+        self.assertEqual(output.getvalue().count(ComplaintForm.PROMPTS["consent"]), 2)
+        self.assertIn("Please try again", output.getvalue())
+
+    def test_ctrl_c_ends_without_a_traceback(self):
+        output = StringIO()
+
+        with patch("builtins.input", side_effect=KeyboardInterrupt), redirect_stdout(output):
+            form = run_text_form()
+
+        self.assertFalse(form.ready_to_file)
+        self.assertIn("Nothing was filed", output.getvalue())
+
+    def test_end_of_input_ends_without_a_traceback(self):
+        output = StringIO()
+
+        with patch("builtins.input", side_effect=EOFError), redirect_stdout(output):
+            form = run_text_form()
+
+        self.assertFalse(form.ready_to_file)
+        self.assertIn("Nothing was filed", output.getvalue())
+
     @staticmethod
     def fill_required_fields(form):
-        answers = {
-            "name": "Asha Rao",
-            "phone": "9876543210",
-            "city": "Pune",
-            "area": "Shanti Nagar",
-            "landmark": "Near the library",
-            "problem_type": "water supply",
-            "description": "No water since morning",
-            "since_when": "This morning",
-            "consent": "yes",
-        }
-        for field, answer in answers.items():
+        for field, answer in zip(
+            ComplaintForm.REQUIRED_FIELDS,
+            ComplaintFormTests.completed_answers(),
+        ):
             form.set_answer(field, answer)
+
+    @staticmethod
+    def completed_answers(consent="yes"):
+        return [
+            "Asha Rao",
+            "9876543210",
+            "Pune",
+            "Shanti Nagar",
+            "Near the library",
+            "water supply",
+            "No water since morning",
+            "This morning",
+            consent,
+        ]
 
 
 if __name__ == "__main__":

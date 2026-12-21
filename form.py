@@ -83,13 +83,23 @@ def run_text_form():
     while not form.ready_to_file:
         field = form.next_field
         print(form.PROMPTS[field])
-        answer = input("> ")
+        try:
+            answer = input("> ")
+        except (EOFError, KeyboardInterrupt):
+            print("Input stopped. Nothing was filed. Goodbye.")
+            return form
+
+        if field == "consent" and answer.strip().casefold() == "no":
+            print("Understood. Nothing was filed. Goodbye.")
+            return form
+
         try:
             form.set_answer(field, answer)
         except ValueError as error:
             print(f"Please try again: {error}")
 
     print("Complaint details collected. Consent was given; this prototype has not filed it.")
+    return form
 
 
 if __name__ == "__main__":
