@@ -73,6 +73,9 @@ Include a verbatim evidence quote of at most 8 words for each field. Never guess
 Keep description and since_when in the caller's words. The area is the neighbourhood
 name exactly as spoken, including words like Reclamation, Camp or Park Site, and ends
 where 'near' or 'by' starts. Use only these
+If the caller says near, by, opposite, next to or beside followed by a place, always
+return that place as the landmark. Examples: 'leak near Pine Circle' means landmark
+'Pine Circle'; 'bins by Bluebird Market' means landmark 'Bluebird Market'.
 problem types: water supply, garbage, streetlight, other. The supported city is {CITY}. Never set consent. Mark a
 question as question and unrelated text as off_topic; return no updates for either.
 Classify 'I don't know' as dont_know and immediate danger as urgent_danger. Include

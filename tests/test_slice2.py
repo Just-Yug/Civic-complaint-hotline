@@ -1,6 +1,6 @@
 import unittest
 
-from slice2 import Slice2Conversation, normalize_landmark, update_is_supported
+from slice2 import Slice2Conversation, landmark_from_message, normalize_landmark, update_is_supported
 
 
 class FakeAI:
@@ -65,6 +65,19 @@ class Slice2Tests(unittest.TestCase):
         for raw, cleaned in cases:
             with self.subTest(raw=raw):
                 self.assertEqual(normalize_landmark(raw), cleaned)
+
+    def test_landmark_phrase_fallback_stops_at_colon(self):
+        ai = FakeAI(result(update("description", "Garbage was not collected")))
+        conversation = Slice2Conversation(ai)
+        conversation.respond("Garbage was not collected by the post office: since Monday")
+        self.assertEqual(conversation.form.answers["landmark"], "post office")
+
+    def test_landmark_stays_missing_without_a_location_phrase(self):
+        ai = FakeAI(result(update("description", "A footpath is broken")))
+        conversation = Slice2Conversation(ai)
+        conversation.respond("A footpath is broken since Monday")
+        self.assertNotIn("landmark", conversation.form.answers)
+        self.assertIsNone(landmark_from_message("A footpath is broken since Monday"))
 
     def test_only_exact_phone_city_and_problem_type_are_direct(self):
         ai = FakeAI(result(update("description", "water is off")))

@@ -48,6 +48,18 @@ def normalize_landmark(value):
     return value.strip()
 
 
+def landmark_from_message(message):
+    """Extract a place following a landmark preposition from caller text."""
+    match = re.search(r"\b(?:next\s+to|near|by|opposite|beside)\s+(.+)", message, re.I)
+    if not match:
+        return None
+    place = re.split(r"[,.:]|\b(?:since|for|and|but)\b", match.group(1), maxsplit=1, flags=re.I)[0]
+    place = normalize_landmark(place)
+    if place and place.casefold() in message.casefold():
+        return place
+    return None
+
+
 def summary_is_private_free(summary, answers):
     """Reject summaries that disclose the caller's accepted name or phone."""
     lowered = summary.casefold()
@@ -190,6 +202,13 @@ class Slice2Conversation:
 
         asked_field = self.pending_field
         self._apply_updates(message, result["updates"])
+        if "landmark" not in self.form.answers:
+            landmark = landmark_from_message(message)
+            if landmark:
+                try:
+                    self.form.set_answer("landmark", landmark)
+                except ValueError:
+                    pass
         candidate_summary = result.get("summary", "").strip()
         if candidate_summary and summary_is_private_free(candidate_summary, self.form.answers):
             self.summary = candidate_summary
