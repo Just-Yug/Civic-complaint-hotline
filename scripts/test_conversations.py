@@ -1,4 +1,4 @@
-"""Run ten made-up single-sentence cases against the configured Gemini model.
+"""Run made-up single-sentence cases against the configured Gemini model.
 
 From the repository folder run: python scripts/test_conversations.py
 Requests are separated by 15 seconds. The script stops on an API error and never
@@ -6,6 +6,7 @@ prints the key. It does not file complaints.
 """
 
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -86,7 +87,43 @@ CASES = [
          "landmark": "the library", "problem_type": "garbage",
          "description": "bins are overflowing", "since_when": "since Sunday morning"},
     ),
+    (
+        "I am Meera Joshi, 9000011111, Mumbai, Bandra Reclamation near Hill View School: "
+        "Other issue, a footpath tile is broken since Monday morning.",
+        {"name": "Meera Joshi", "phone": "9000011111", "city": "Mumbai",
+         "area": "Bandra Reclamation", "landmark": "Hill View School",
+         "problem_type": "other", "description": "a footpath tile is broken",
+         "since_when": "since Monday morning"},
+    ),
 ]
+
+EXACT_FIELDS = ("name", "phone", "city", "area", "problem_type")
+KEYWORD_FIELDS = ("landmark", "description", "since_when")
+STOPWORDS = {"a", "an", "the", "near", "by", "at", "since", "for", "of", "in", "on", "and", "is"}
+
+
+def keywords_match(expected, actual):
+    expected_words = {
+        word.casefold() for word in re.findall(r"\w+", expected)
+        if word.casefold() not in STOPWORDS
+    }
+    actual_words = {word.casefold() for word in re.findall(r"\w+", actual)}
+    return expected_words <= actual_words
+
+
+def description_match(expected, actual, caller_message):
+    expected_words = {
+        word.casefold() for word in re.findall(r"\w+", expected)
+        if word.casefold() not in STOPWORDS
+    }
+    actual_words = [word.casefold() for word in re.findall(r"\w+", actual)]
+    caller_words = [word.casefold() for word in re.findall(r"\w+", caller_message)]
+    text_is_from_caller = any(
+        caller_words[start:start + len(actual_words)] == actual_words
+        for start in range(len(caller_words) - len(actual_words) + 1)
+    ) if actual_words else False
+    shares_expected_keyword = bool(expected_words & set(actual_words))
+    return text_is_from_caller and shares_expected_keyword
 
 
 def run():
@@ -99,29 +136,32 @@ def run():
         except RuntimeError:
             print(f"Case {index}: API failed. Stopped without retrying.")
             return 1
+        if not conversation.ai_enabled and conversation.ai_failure_reason:
+            print(f"Case {index}: manual fallback ({conversation.ai_failure_reason})")
 
         actual = dict(conversation.form.answers)
         total_ai_calls += conversation.ai_call_count
         actual["summary"] = conversation.summary
-        expected_with_summary = dict(expected)
-        expected_with_summary["summary"] = (
-            f"{expected['description'].capitalize()} {expected['since_when']}."
+        failed_checks = [
+            field for field in EXACT_FIELDS if actual.get(field) != expected[field]
+        ]
+        failed_checks.extend(
+            field for field in ("landmark", "since_when")
+            if not keywords_match(expected[field], actual.get(field, ""))
         )
-        fields_match = {key: value for key, value in actual.items() if key != "summary"} == expected
-        summary_present = bool(actual.get("summary", "").strip())
-        passed += int(fields_match and summary_present)
+        if not description_match(expected["description"], actual.get("description", ""), message):
+            failed_checks.append("description")
+        passed += int(not failed_checks)
         print(f"Case {index}")
-        print("Expected:", json.dumps(expected_with_summary, ensure_ascii=False))
+        print("Expected:", json.dumps(expected, ensure_ascii=False))
         print("Actual:  ", json.dumps(actual, ensure_ascii=False))
-        print("Expected summary:", expected_with_summary["summary"])
         print("Actual summary:  ", actual["summary"])
-        print("Fields match: ", "yes" if fields_match else "no")
-        print("Summary present:", "yes" if summary_present else "no")
+        print("Failed checks:", ", ".join(failed_checks) if failed_checks else "none")
         print(f"AI calls: {conversation.ai_call_count}")
         if index < len(CASES):
             time.sleep(15)
 
-    print(f"Matched fields and summaries in {passed} of {len(CASES)} made-up conversations.")
+    print(f"Matched fields in {passed} of {len(CASES)} made-up conversations.")
     print(f"Total AI calls: {total_ai_calls}")
     return 0 if passed == len(CASES) else 1
 

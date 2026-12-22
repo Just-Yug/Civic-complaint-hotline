@@ -1,10 +1,19 @@
 """Single Gemini REST call point; replace this function to switch AI providers."""
 
 import json
+import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from settings import CITY
+
+
+class AIProviderError(RuntimeError):
+    """Safe provider failure with a non-sensitive reason code."""
+
+    def __init__(self, reason):
+        self.reason = reason
+        super().__init__(reason)
 
 
 MODEL_NAME = "gemini-3.5-flash-lite"
@@ -26,8 +35,9 @@ SCHEMA = {
                 "properties": {
                     "field": {"type": "string", "enum": list(FIELDS)},
                     "value": {"type": "string"},
+                    "evidence": {"type": "string"},
                 },
-                "required": ["field", "value"],
+                "required": ["field", "value", "evidence"],
                 "additionalProperties": False,
             },
         },
@@ -49,7 +59,7 @@ def call_ai(message, current_answers):
                 api_key = entry.split("=", 1)[1].strip().strip("\"'")
                 break
     if not api_key:
-        raise RuntimeError("GEMINI_API_KEY is missing from .env")
+        raise AIProviderError("configuration error")
 
     private_context = {
         field: value
@@ -59,12 +69,16 @@ def call_ai(message, current_answers):
     instructions = f"""Return only JSON matching the schema. Extract all explicitly stated
 fields from the latest caller sentence. For each field return only the clean value,
 not surrounding phrases (for example, for 'My name is Asha Rao', name is 'Asha Rao').
-Never guess. Keep description and since_when in the caller's words. Use only these
+Include a verbatim evidence quote of at most 8 words for each field. Never guess.
+Keep description and since_when in the caller's words. The area is the neighbourhood
+name exactly as spoken, including words like Reclamation, Camp or Park Site, and ends
+where 'near' or 'by' starts. Use only these
 problem types: water supply, garbage, streetlight, other. The supported city is {CITY}. Never set consent. Mark a
 question as question and unrelated text as off_topic; return no updates for either.
 Classify 'I don't know' as dont_know and immediate danger as urgent_danger. Include
-one short English summary based only on facts stated by the caller; otherwise use an
-empty summary. Current values are context only; return only fields stated or corrected
+one short English summary based only on facts stated by the caller; it must never
+include the caller's name or phone number. Otherwise use an empty summary. Current
+values are context only; return only fields stated or corrected
 in the latest sentence."""
     prompt = (
         f"{instructions}\n\nCurrent details for correction context: "
@@ -77,7 +91,7 @@ in the latest sentence."""
             "responseMimeType": "application/json",
             "responseJsonSchema": SCHEMA,
             "temperature": 0,
-            "maxOutputTokens": 512,
+            "maxOutputTokens": 1024,
         },
     }
     request = Request(
@@ -86,18 +100,46 @@ in the latest sentence."""
         headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
         method="POST",
     )
-    try:
-        with urlopen(request, timeout=30) as response:
-            body = json.loads(response.read().decode("utf-8"))
-        result = json.loads(body["candidates"][0]["content"]["parts"][0]["text"])
-    except (HTTPError, URLError, TimeoutError, UnicodeError, json.JSONDecodeError, KeyError, IndexError, TypeError) as error:
-        raise RuntimeError("Gemini request failed or returned invalid JSON") from error
+    for attempt in range(2):
+        try:
+            with urlopen(request, timeout=30) as response:
+                raw_body = response.read().decode("utf-8")
+        except HTTPError as error:
+            if error.code in (429, 503) and attempt == 0:
+                time.sleep(20 if error.code == 429 else 2)
+                continue
+            raise AIProviderError(f"HTTP {error.code}") from None
+        except URLError as error:
+            reason = "timeout" if isinstance(error.reason, TimeoutError) else "network error"
+            raise AIProviderError(reason) from None
+        except TimeoutError:
+            raise AIProviderError("timeout") from None
+        except OSError:
+            raise AIProviderError("network error") from None
+        except UnicodeError:
+            raise AIProviderError("invalid JSON") from None
 
-    if (
-        not isinstance(result, dict)
-        or result.get("intent") not in ("complaint", "question", "off_topic", "dont_know", "urgent_danger")
-        or not isinstance(result.get("updates"), list)
-        or not isinstance(result.get("summary"), str)
-    ):
-        raise RuntimeError("Gemini returned JSON that does not match the expected fields")
-    return result
+        try:
+            body = json.loads(raw_body)
+        except json.JSONDecodeError:
+            raise AIProviderError("invalid JSON") from None
+        try:
+            candidate = body["candidates"][0]
+            if candidate.get("finishReason") == "MAX_TOKENS":
+                raise AIProviderError("reply cut off")
+            result = json.loads(candidate["content"]["parts"][0]["text"])
+        except AIProviderError:
+            raise
+        except (KeyError, IndexError, TypeError, json.JSONDecodeError):
+            raise AIProviderError("invalid JSON") from None
+
+        if (
+            not isinstance(result, dict)
+            or result.get("intent") not in ("complaint", "question", "off_topic", "dont_know", "urgent_danger")
+            or not isinstance(result.get("updates"), list)
+            or not isinstance(result.get("summary"), str)
+        ):
+            raise AIProviderError("invalid JSON")
+        return result
+
+    raise AIProviderError("HTTP 429")

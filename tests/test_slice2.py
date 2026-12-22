@@ -1,6 +1,6 @@
 import unittest
 
-from slice2 import Slice2Conversation, update_is_supported
+from slice2 import Slice2Conversation, normalize_landmark, update_is_supported
 
 
 class FakeAI:
@@ -17,7 +17,7 @@ class FakeAI:
 
 
 def update(field, value, evidence=None):
-    return {"field": field, "value": value}
+    return {"field": field, "value": value, "evidence": evidence or value}
 
 
 def result(*updates, intent="complaint", summary="Water supply has been unavailable since morning."):
@@ -43,6 +43,28 @@ class Slice2Tests(unittest.TestCase):
         self.assertEqual(conversation.ai_call_count, 1)
         self.assertIn("Say yes to file", response)
         self.assertEqual(conversation.summary, "Water supply has been unavailable since morning.")
+
+    def test_summary_with_name_or_phone_is_rejected_for_fallback(self):
+        for private_summary in (
+            "Asha Rao reported a water issue.",
+            "Water issue reported at 9876543210.",
+        ):
+            with self.subTest(summary=private_summary):
+                ai = FakeAI(result(*ALL, summary=private_summary))
+                conversation = Slice2Conversation(ai)
+                conversation.respond(COMPLETE)
+                self.assertEqual(conversation.summary, "Water supply issue reported.")
+
+    def test_landmark_leading_location_words_are_removed(self):
+        cases = (
+            ("near the Central Library", "Central Library"),
+            ("by the post office", "post office"),
+            ("at the water tank", "water tank"),
+            ("the clinic", "clinic"),
+        )
+        for raw, cleaned in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(normalize_landmark(raw), cleaned)
 
     def test_only_exact_phone_city_and_problem_type_are_direct(self):
         ai = FakeAI(result(update("description", "water is off")))
@@ -164,6 +186,16 @@ class Slice2Tests(unittest.TestCase):
 
     def test_model_updates_require_exact_evidence(self):
         self.assertFalse(update_is_supported(update("area", "Shanti Nagar"), "Water in Mumbai"))
+        long_quote = "one two three four five six seven eight nine"
+        self.assertFalse(update_is_supported(
+            update("area", "Shanti Nagar", long_quote), long_quote
+        ))
+
+    def test_manual_fallback_records_only_safe_provider_reason(self):
+        ai = FakeAI(RuntimeError("do not expose caller words or keys"))
+        conversation = Slice2Conversation(ai)
+        conversation.respond("Asha Rao")
+        self.assertEqual(conversation.ai_failure_reason, "AI unavailable")
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@
 import re
 import string
 
-from ai_provider import call_ai
+from ai_provider import AIProviderError, call_ai
 from form import ComplaintForm
 from settings import CITY
 
@@ -42,12 +42,34 @@ def build_summary(answers):
     return f"{category.capitalize()} issue reported."
 
 
+def normalize_landmark(value):
+    """Remove caller phrasing that is not part of the landmark name."""
+    value = re.sub(r"^(?:(?:near|by|at)\s+)?(?:the\s+)?", "", value.strip(), flags=re.I)
+    return value.strip()
+
+
+def summary_is_private_free(summary, answers):
+    """Reject summaries that disclose the caller's accepted name or phone."""
+    lowered = summary.casefold()
+    name = answers.get("name", "").strip()
+    if name and name.casefold() != "unknown" and name.casefold() in lowered:
+        return False
+    phone = re.sub(r"\D", "", answers.get("phone", ""))
+    if phone and phone in re.sub(r"\D", "", summary):
+        return False
+    return True
+
+
 def update_is_supported(update, message):
     """Check model values against the caller's words and field validators."""
     if not isinstance(update, dict):
         return False
     field, value = update.get("field"), update.get("value")
+    evidence = update.get("evidence")
     if field not in EXTRACT_FIELDS or not isinstance(value, str) or not value.strip():
+        return False
+    if (not isinstance(evidence, str) or not evidence.strip()
+            or len(evidence.split()) > 8 or evidence.casefold() not in message.casefold()):
         return False
     value = value.strip()
     if field == "problem_type":
@@ -84,6 +106,7 @@ class Slice2Conversation:
         self.stopped = False
         self.ai_enabled = ai_function is not None
         self.ai_call_count = 0
+        self.ai_failure_reason = None
         self.pending_field = "description"
         self.idk_count = {}
         self.manual_correction_fields = None
@@ -140,8 +163,9 @@ class Slice2Conversation:
         try:
             self.ai_call_count += 1
             result = self.ai_function(message, dict(self.form.answers))
-        except RuntimeError:
+        except RuntimeError as error:
             self.ai_enabled = False
+            self.ai_failure_reason = error.reason if isinstance(error, AIProviderError) else "AI unavailable"
             if self.awaiting_confirmation:
                 return self._begin_manual_correction()
             reply = self._manual_answer(message)
@@ -159,8 +183,9 @@ class Slice2Conversation:
 
         asked_field = self.pending_field
         self._apply_updates(message, result["updates"])
-        if result.get("summary", "").strip():
-            self.summary = result["summary"].strip()
+        candidate_summary = result.get("summary", "").strip()
+        if candidate_summary and summary_is_private_free(candidate_summary, self.form.answers):
+            self.summary = candidate_summary
         if result["intent"] == "dont_know":
             if asked_field == "consent":
                 return "Say yes to file, say what to change, or say cancel."
@@ -193,6 +218,8 @@ class Slice2Conversation:
             return None
         if field == "problem_type" and value.casefold() not in ComplaintForm.PROBLEM_TYPES:
             return None
+        if field == "landmark":
+            value = normalize_landmark(value)
         return field, value.casefold() if field == "problem_type" else value
 
     def _apply_updates(self, message, updates):
@@ -203,6 +230,8 @@ class Slice2Conversation:
             value = update["value"].strip()
             if field == "problem_type":
                 value = value.casefold()
+            elif field == "landmark":
+                value = normalize_landmark(value)
             try:
                 self.form.set_answer(field, value)
             except ValueError:
@@ -305,7 +334,8 @@ class Slice2Conversation:
                 self.pending_field = field
                 return f"This prototype is for {CITY}. Which city is the complaint in?"
             try:
-                self.form.set_answer(field, message)
+                value = normalize_landmark(message) if field == "landmark" else message
+                self.form.set_answer(field, value)
             except ValueError as error:
                 self.pending_field = field
                 return f"{error}. Please answer again.\n{self._field_prompt(field)}"
@@ -334,7 +364,8 @@ class Slice2Conversation:
                 self.pending_field = field
                 return "City is required and cannot be unknown. Which city is the complaint in?"
             try:
-                self.form.set_answer(field, message)
+                value = normalize_landmark(message) if field == "landmark" else message
+                self.form.set_answer(field, value)
             except ValueError as error:
                 self.pending_field = field
                 return f"{error}. Please answer again.\n{self._field_prompt(field)}"
