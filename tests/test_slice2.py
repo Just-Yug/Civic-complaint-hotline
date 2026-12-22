@@ -17,11 +17,11 @@ class FakeAI:
 
 
 def update(field, value, evidence=None):
-    return {"field": field, "value": value, "evidence": evidence or value}
+    return {"field": field, "value": value}
 
 
-def result(*updates, intent="complaint"):
-    return {"intent": intent, "updates": list(updates)}
+def result(*updates, intent="complaint", summary="Water supply has been unavailable since morning."):
+    return {"intent": intent, "updates": list(updates), "summary": summary}
 
 
 COMPLETE = "Asha Rao, 9876543210, Mumbai, Shanti Nagar near Central Library: water pipe, no water since morning."
@@ -42,16 +42,44 @@ class Slice2Tests(unittest.TestCase):
         self.assertEqual(conversation.form.answers["problem_type"], "water supply")
         self.assertEqual(conversation.ai_call_count, 1)
         self.assertIn("Say yes to file", response)
+        self.assertEqual(conversation.summary, "Water supply has been unavailable since morning.")
+
+    def test_only_exact_phone_city_and_problem_type_are_direct(self):
+        ai = FakeAI(result(update("description", "water is off")))
+        conversation = Slice2Conversation(ai)
+        conversation.respond("Water is off")
+        before = conversation.ai_call_count
+        conversation.respond("garbage")
+        conversation.respond("Mumbai")
+        conversation.respond("+91 98765 43210")
+        self.assertEqual(conversation.ai_call_count, before)
+        self.assertEqual(conversation.form.answers["problem_type"], "garbage")
+        self.assertEqual(conversation.form.answers["city"], "Mumbai")
+        self.assertEqual(conversation.form.answers["phone"], "+91 98765 43210")
+
+    def test_clean_name_and_question_or_off_topic_markers(self):
+        ai = FakeAI(result(update("name", "Asha Rao")),
+                    result(intent="question", summary=""),
+                    result(intent="off_topic", summary=""))
+        conversation = Slice2Conversation(ai)
+        conversation.respond("My name is Asha Rao")
+        self.assertEqual(conversation.form.answers["name"], "Asha Rao")
+        conversation.pending_field = "area"
+        self.assertNotIn("area", conversation.form.answers)
+        self.assertIn("current question", conversation.respond("What is your name?"))
+        self.assertNotIn("area", conversation.form.answers)
+        self.assertIn("outside this complaint", conversation.respond("Tell me a joke"))
+        self.assertNotIn("area", conversation.form.answers)
 
     def test_direct_missing_answer_does_not_call_ai(self):
-        ai = FakeAI(result(update("description", "water is off")))
+        ai = FakeAI(result(update("description", "water is off")), result(update("name", "Asha Rao")))
         conversation = Slice2Conversation(ai)
         conversation.respond("Water is off")
         self.assertEqual(conversation.pending_field, "name")
         before = conversation.ai_call_count
-        conversation.respond("Asha Rao")
+        conversation.respond("My name is Asha Rao")
         self.assertEqual(conversation.form.answers["name"], "Asha Rao")
-        self.assertEqual(conversation.ai_call_count, before)
+        self.assertEqual(conversation.ai_call_count, before + 1)
 
     def test_simple_correction_does_not_call_ai_and_reads_back(self):
         ai = FakeAI(result(*ALL))
@@ -112,9 +140,27 @@ class Slice2Tests(unittest.TestCase):
     def test_ai_failure_falls_back_and_counts_attempt(self):
         ai = FakeAI(RuntimeError("offline"))
         conversation = Slice2Conversation(ai)
-        conversation.respond("The water has been off since morning")
+        conversation.respond("What is your name?")
         self.assertEqual(conversation.ai_call_count, 1)
         self.assertFalse(conversation.ai_enabled)
+        self.assertNotIn("description", conversation.form.answers)
+        first_idk = conversation.respond("I don't know")
+        self.assertIn("Please try once more", first_idk)
+        self.assertNotIn("I don't know", conversation.form.answers.values())
+        conversation.respond("I don't know")
+        self.assertNotIn("I don't know", conversation.form.answers.values())
+
+    def test_danger_phrases_and_trapped_requires_person(self):
+        for phrase in ("fire in the building", "electric shock", "live wire", "gas leak",
+                       "a person is trapped in the room"):
+            with self.subTest(phrase=phrase):
+                ai = FakeAI()
+                conversation = Slice2Conversation(ai)
+                self.assertIn("112", conversation.respond(phrase))
+                self.assertEqual(ai.calls, [])
+        ai = FakeAI(result(intent="urgent_danger", summary=""))
+        conversation = Slice2Conversation(ai)
+        self.assertNotIn("112", conversation.respond("the storage box is trapped"))
 
     def test_model_updates_require_exact_evidence(self):
         self.assertFalse(update_is_supported(update("area", "Shanti Nagar"), "Water in Mumbai"))

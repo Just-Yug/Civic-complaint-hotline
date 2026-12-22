@@ -104,18 +104,24 @@ def run():
         total_ai_calls += conversation.ai_call_count
         actual["summary"] = conversation.summary
         expected_with_summary = dict(expected)
-        expected_with_summary["summary"] = f"{expected['problem_type'].capitalize()} issue reported."
-        matches = actual == expected_with_summary
-        passed += int(matches)
+        expected_with_summary["summary"] = (
+            f"{expected['description'].capitalize()} {expected['since_when']}."
+        )
+        fields_match = {key: value for key, value in actual.items() if key != "summary"} == expected
+        summary_present = bool(actual.get("summary", "").strip())
+        passed += int(fields_match and summary_present)
         print(f"Case {index}")
         print("Expected:", json.dumps(expected_with_summary, ensure_ascii=False))
         print("Actual:  ", json.dumps(actual, ensure_ascii=False))
-        print("Match:   ", "yes" if matches else "no")
+        print("Expected summary:", expected_with_summary["summary"])
+        print("Actual summary:  ", actual["summary"])
+        print("Fields match: ", "yes" if fields_match else "no")
+        print("Summary present:", "yes" if summary_present else "no")
         print(f"AI calls: {conversation.ai_call_count}")
         if index < len(CASES):
             time.sleep(15)
 
-    print(f"Matched {passed} of {len(CASES)} made-up conversations.")
+    print(f"Matched fields and summaries in {passed} of {len(CASES)} made-up conversations.")
     print(f"Total AI calls: {total_ai_calls}")
     return 0 if passed == len(CASES) else 1
 

@@ -5,9 +5,9 @@ import string
 
 from ai_provider import call_ai
 from form import ComplaintForm
+from settings import CITY
 
 
-CITY = "Mumbai"
 EXTRACT_FIELDS = (
     "name", "phone", "city", "area", "landmark", "problem_type", "description", "since_when"
 )
@@ -43,21 +43,30 @@ def build_summary(answers):
 
 
 def update_is_supported(update, message):
-    """Check a model update against allowed fields, exact evidence, and validators."""
+    """Check model values against the caller's words and field validators."""
     if not isinstance(update, dict):
         return False
-    field, value, evidence = update.get("field"), update.get("value"), update.get("evidence")
+    field, value = update.get("field"), update.get("value")
     if field not in EXTRACT_FIELDS or not isinstance(value, str) or not value.strip():
         return False
-    if not isinstance(evidence, str) or not evidence.strip() or evidence.casefold() not in message.casefold():
-        return False
     value = value.strip()
+    if field == "problem_type":
+        if value.casefold() not in ComplaintForm.PROBLEM_TYPES:
+            return False
+        text = message.casefold()
+        if value.casefold() == "water supply":
+            return any(word in text for word in ("water", "tap", "supply"))
+        if value.casefold() == "garbage":
+            return any(word in text for word in ("garbage", "waste", "rubbish", "trash"))
+        if value.casefold() == "streetlight":
+            return any(word in text for word in ("streetlight", "street light", "lamp", "light pole"))
+        return "other" in text
+    if value.casefold() not in message.casefold():
+        return False
     if field == "phone":
         return value.casefold() in message.casefold() and validate_phone(value)
     if field == "city" and value.casefold() != CITY.casefold():
         return False
-    if field == "problem_type":
-        return value.casefold() in ComplaintForm.PROBLEM_TYPES and evidence.casefold() in message.casefold()
     if value.casefold() not in message.casefold():
         return False
     return True
@@ -89,6 +98,8 @@ class Slice2Conversation:
         message = message.strip()
         if self.stopped or self.confirmed:
             return "This conversation has ended. Nothing was filed."
+        if is_dont_know(message):
+            return self._handle_dont_know(self.pending_field)
         if normalize_yes_no(message) == "cancel":
             self.stopped = True
             return "Cancelled. Nothing was filed."
@@ -105,26 +116,27 @@ class Slice2Conversation:
             if answer == "no":
                 return "What should I change? Say the detail to change, or say cancel."
 
-        if not self.ai_enabled:
-            return self._manual_answer(message)
-
-        # Exact answers to a direct question and simple corrections are code-readable.
-        if (self.pending_field != "consent"
-                and (self.pending_field != "description" or self.form.answers)):
-            direct = self._direct_value(self.pending_field, message)
-            if direct is not None:
-                self._save_manual_value(self.pending_field, direct)
-                return self._next_prompt()
-            if self.pending_field == "phone":
-                return "Phone must have 10 digits, optionally with +91 and spaces. Please answer again.\n" + self._field_prompt("phone")
-            if self.pending_field == "city":
-                return f"This prototype is for {CITY}. Which city is the complaint in?"
-        if self.pending_field == "consent":
+        if self.awaiting_confirmation and normalize_yes_no(message) not in ("yes", "no"):
             correction = self._parse_correction(message)
             if correction:
                 self.form.set_answer(*correction)
                 self._refresh_summary()
                 return self._next_prompt()
+
+        if normalize_yes_no(message) in ("yes", "no"):
+            return self._repeat_prompt("Please answer the current question with its requested detail.")
+
+        direct = self._direct_value(message)
+        if direct is not None:
+            field, value = direct
+            try:
+                self.form.set_answer(field, value)
+            except ValueError:
+                return self._repeat_prompt("That answer is not valid.")
+            self._refresh_summary()
+            return self._next_prompt()
+        if not self.ai_enabled:
+            return self._manual_answer(message)
         try:
             self.ai_call_count += 1
             result = self.ai_function(message, dict(self.form.answers))
@@ -132,19 +144,23 @@ class Slice2Conversation:
             self.ai_enabled = False
             if self.awaiting_confirmation:
                 return self._begin_manual_correction()
-            if is_dont_know(message):
-                return self._handle_dont_know(self.pending_field)
-            reply = self._save_manual_value(self.pending_field, message)
+            reply = self._manual_answer(message)
             return "The text helper is unavailable. I will ask each detail directly.\n" + reply
 
-        if result["intent"] == "urgent_danger" or describes_immediate_danger(message):
+        if describes_immediate_danger(message) or (
+            result["intent"] == "urgent_danger" and not is_bare_trapped(message)
+        ):
             self.stopped = True
             return "Call emergency services at 112 now. This conversation is stopped."
         if result["intent"] == "off_topic":
             return self._repeat_prompt("That is outside this complaint service.")
+        if result["intent"] == "question":
+            return self._repeat_prompt("Please answer the current question with the requested detail.")
 
         asked_field = self.pending_field
         self._apply_updates(message, result["updates"])
+        if result.get("summary", "").strip():
+            self.summary = result["summary"].strip()
         if result["intent"] == "dont_know":
             if asked_field == "consent":
                 return "Say yes to file, say what to change, or say cancel."
@@ -155,17 +171,15 @@ class Slice2Conversation:
         self.idk_count.pop(asked_field, None)
         return self._next_prompt()
 
-    def _direct_value(self, field, message):
+    def _direct_value(self, message):
         value = message.strip()
-        if not value:
-            return None
-        if field == "phone":
-            return value if validate_phone(value) else None
-        if field == "city":
-            return CITY if value.casefold() == CITY.casefold() else None
-        if field == "problem_type":
-            return value.casefold() if value.casefold() in ComplaintForm.PROBLEM_TYPES else None
-        return value
+        if validate_phone(value):
+            return "phone", value
+        if value.casefold() == CITY.casefold():
+            return "city", CITY
+        if value.casefold() in ComplaintForm.PROBLEM_TYPES:
+            return "problem_type", value.casefold()
+        return None
 
     def _parse_correction(self, message):
         match = re.fullmatch(r"\s*(?:change|set)\s+(name|phone|city|area|landmark|problem type|description|since when)\s+to\s+(.+?)\s*[.!]?\s*", message, re.I)
@@ -242,7 +256,7 @@ class Slice2Conversation:
     def _field_prompt(self, field):
         prompts = dict(ComplaintForm.PROMPTS)
         prompts["phone"] = "What is your 10-digit phone number? You may include +91 and spaces."
-        prompts["city"] = "Which city is the complaint in? This prototype is for Mumbai."
+        prompts["city"] = f"Which city is the complaint in? This prototype is for {CITY}."
         prompts["problem_type"] = "What kind of problem is it: water supply, garbage, streetlight, or other?"
         prompts["description"] = "Please describe the problem in your own words."
         return prompts[field]
@@ -271,6 +285,9 @@ class Slice2Conversation:
 
     def _manual_correction_answer(self, message):
         field = self.manual_correction_fields[self.manual_correction_index]
+        if is_question(message):
+            self.pending_field = field
+            return "Please give a detail, not a question.\n" + self._field_prompt(field)
         if is_dont_know(message):
             self.idk_count[field] = self.idk_count.get(field, 0) + 1
             if self.idk_count[field] == 1:
@@ -303,6 +320,9 @@ class Slice2Conversation:
         return self._next_prompt()
 
     def _save_manual_value(self, field, message):
+        if is_dont_know(message) or is_question(message):
+            self.pending_field = field
+            return "Please give a detail, not a question.\n" + self._field_prompt(field)
         if field == "description":
             if not message:
                 self.pending_field = field
@@ -322,7 +342,7 @@ class Slice2Conversation:
         return self._next_prompt()
 
     def _refresh_summary(self):
-        if "description" in self.form.answers:
+        if "description" in self.form.answers and not self.summary:
             self.summary = build_summary(self.form.answers)
 
     def _read_back(self):
@@ -342,14 +362,30 @@ def describes_immediate_danger(message):
     text = message.casefold()
     danger_phrases = (
         "danger to life", "immediate danger", "can't breathe", "cannot breathe",
-        "not breathing", "unconscious", "severe bleeding", "trapped", "life threatening",
+        "not breathing", "unconscious", "severe bleeding", "life threatening",
+        "fire", "electric shock", "live wire", "gas leak",
     )
-    return any(phrase in text for phrase in danger_phrases)
+    if any(phrase in text for phrase in danger_phrases):
+        return True
+    return re.search(r"\b(?:person|someone|somebody|child|man|woman|people)\b.{0,40}\btrapped\b|\btrapped\b.{0,40}\b(?:person|someone|somebody|child|man|woman|people)\b", text) is not None
 
 
 def is_dont_know(message):
     text = message.strip(string.whitespace + string.punctuation).casefold()
     return text in ("i don't know", "i dont know", "i do not know", "don't know", "dont know")
+
+
+def is_question(message):
+    text = message.strip().casefold()
+    return "?" in text or re.match(r"^(what|why|how|when|where|who|which|can|could|would|is|are|do|does|did)\b", text) is not None
+
+
+def is_bare_trapped(message):
+    text = message.casefold()
+    return "trapped" in text and not re.search(
+        r"\b(?:person|someone|somebody|child|man|woman|people)\b.{0,40}\btrapped\b|\btrapped\b.{0,40}\b(?:person|someone|somebody|child|man|woman|people)\b",
+        text,
+    )
 
 
 def run_text_conversation(ai_function=call_ai):

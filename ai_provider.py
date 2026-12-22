@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from settings import CITY
 
 
 MODEL_NAME = "gemini-3.5-flash-lite"
@@ -16,7 +17,7 @@ SCHEMA = {
     "properties": {
         "intent": {
             "type": "string",
-            "enum": ["complaint", "off_topic", "dont_know", "urgent_danger"],
+            "enum": ["complaint", "question", "off_topic", "dont_know", "urgent_danger"],
         },
         "updates": {
             "type": "array",
@@ -25,14 +26,14 @@ SCHEMA = {
                 "properties": {
                     "field": {"type": "string", "enum": list(FIELDS)},
                     "value": {"type": "string"},
-                    "evidence": {"type": "string"},
                 },
-                "required": ["field", "value", "evidence"],
+                "required": ["field", "value"],
                 "additionalProperties": False,
             },
         },
+        "summary": {"type": "string"},
     },
-    "required": ["intent", "updates"],
+    "required": ["intent", "updates", "summary"],
     "additionalProperties": False,
 }
 
@@ -55,14 +56,16 @@ def call_ai(message, current_answers):
         for field, value in current_answers.items()
         if field not in ("name", "phone", "consent")
     }
-    instructions = """Return JSON only in the supplied schema. Extract every field explicitly
-present in the latest caller sentence. Never guess. Each update needs exact quote
-evidence from that sentence. Preserve the caller's own words for description and
-since_when. Normalize problem_type only to water supply, garbage, streetlight,
-or other, and only when the caller's words support it. Do not set consent. Classify
-off-topic replies, explicit I don't know, and immediate danger to life separately.
-For danger to life use urgent_danger. Current values are context for corrections;
-return only fields stated or corrected in the latest sentence."""
+    instructions = f"""Return only JSON matching the schema. Extract all explicitly stated
+fields from the latest caller sentence. For each field return only the clean value,
+not surrounding phrases (for example, for 'My name is Asha Rao', name is 'Asha Rao').
+Never guess. Keep description and since_when in the caller's words. Use only these
+problem types: water supply, garbage, streetlight, other. The supported city is {CITY}. Never set consent. Mark a
+question as question and unrelated text as off_topic; return no updates for either.
+Classify 'I don't know' as dont_know and immediate danger as urgent_danger. Include
+one short English summary based only on facts stated by the caller; otherwise use an
+empty summary. Current values are context only; return only fields stated or corrected
+in the latest sentence."""
     prompt = (
         f"{instructions}\n\nCurrent details for correction context: "
         f"{json.dumps(private_context, ensure_ascii=False)}\n\n"
@@ -92,8 +95,9 @@ return only fields stated or corrected in the latest sentence."""
 
     if (
         not isinstance(result, dict)
-        or result.get("intent") not in ("complaint", "off_topic", "dont_know", "urgent_danger")
+        or result.get("intent") not in ("complaint", "question", "off_topic", "dont_know", "urgent_danger")
         or not isinstance(result.get("updates"), list)
+        or not isinstance(result.get("summary"), str)
     ):
         raise RuntimeError("Gemini returned JSON that does not match the expected fields")
     return result
