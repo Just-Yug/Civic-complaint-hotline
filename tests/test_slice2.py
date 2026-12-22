@@ -24,7 +24,7 @@ def result(*updates, intent="complaint", summary="Water supply has been unavaila
     return {"intent": intent, "updates": list(updates), "summary": summary}
 
 
-COMPLETE = "Asha Rao, 9876543210, Mumbai, Shanti Nagar near Central Library: water pipe, no water since morning."
+COMPLETE = "Asha Rao, 9876543210, Mumbai, Shanti Nagar near Central Library: water supply issue, water pipe, no water since morning."
 ALL = [
     update("name", "Asha Rao"), update("phone", "9876543210"),
     update("city", "Mumbai"), update("area", "Shanti Nagar"),
@@ -184,12 +184,24 @@ class Slice2Tests(unittest.TestCase):
         conversation = Slice2Conversation(ai)
         self.assertNotIn("112", conversation.respond("the storage box is trapped"))
 
-    def test_model_updates_require_exact_evidence(self):
+    def test_model_updates_require_value_and_evidence_but_allow_long_evidence(self):
         self.assertFalse(update_is_supported(update("area", "Shanti Nagar"), "Water in Mumbai"))
         long_quote = "one two three four five six seven eight nine"
-        self.assertFalse(update_is_supported(
-            update("area", "Shanti Nagar", long_quote), long_quote
+        self.assertTrue(update_is_supported(
+            update("area", "Shanti Nagar", long_quote), f"Shanti Nagar {long_quote}"
         ))
+
+    def test_dropped_updates_record_only_field_and_safe_reason(self):
+        ai = FakeAI(result(
+            update("area", "Shanti Nagar", "Mumbai"),
+            update("description", "Water is off", "this morning"),
+        ))
+        conversation = Slice2Conversation(ai)
+        conversation.respond("Mumbai. Water is off")
+        self.assertEqual(conversation.dropped_updates, [
+            {"field": "area", "reason": "value not in message"},
+            {"field": "description", "reason": "evidence not in message"},
+        ])
 
     def test_manual_fallback_records_only_safe_provider_reason(self):
         ai = FakeAI(RuntimeError("do not expose caller words or keys"))

@@ -61,37 +61,43 @@ def summary_is_private_free(summary, answers):
 
 
 def update_is_supported(update, message):
-    """Check model values against the caller's words and field validators."""
+    """Return whether an update is supported by the caller's message."""
+    return update_rejection_reason(update, message) is None
+
+
+def update_rejection_reason(update, message):
+    """Return a safe reason code when a model update is unsupported."""
     if not isinstance(update, dict):
-        return False
+        return "invalid update"
     field, value = update.get("field"), update.get("value")
     evidence = update.get("evidence")
-    if field not in EXTRACT_FIELDS or not isinstance(value, str) or not value.strip():
-        return False
-    if (not isinstance(evidence, str) or not evidence.strip()
-            or len(evidence.split()) > 8 or evidence.casefold() not in message.casefold()):
-        return False
+    if field not in EXTRACT_FIELDS:
+        return "unknown field"
+    if not isinstance(value, str) or not value.strip():
+        return "empty value"
+    if not isinstance(evidence, str) or not evidence.strip():
+        return "missing evidence"
+    if evidence.casefold() not in message.casefold():
+        return "evidence not in message"
     value = value.strip()
+    if value.casefold() not in message.casefold():
+        return "value not in message"
     if field == "problem_type":
         if value.casefold() not in ComplaintForm.PROBLEM_TYPES:
-            return False
+            return "unsupported problem type"
         text = message.casefold()
         if value.casefold() == "water supply":
-            return any(word in text for word in ("water", "tap", "supply"))
+            return None if any(word in text for word in ("water", "tap", "supply")) else "problem type not supported"
         if value.casefold() == "garbage":
-            return any(word in text for word in ("garbage", "waste", "rubbish", "trash"))
+            return None if any(word in text for word in ("garbage", "waste", "rubbish", "trash")) else "problem type not supported"
         if value.casefold() == "streetlight":
-            return any(word in text for word in ("streetlight", "street light", "lamp", "light pole"))
-        return "other" in text
-    if value.casefold() not in message.casefold():
-        return False
+            return None if any(word in text for word in ("streetlight", "street light", "lamp", "light pole")) else "problem type not supported"
+        return None if "other" in text else "problem type not supported"
     if field == "phone":
-        return value.casefold() in message.casefold() and validate_phone(value)
+        return None if validate_phone(value) else "invalid phone"
     if field == "city" and value.casefold() != CITY.casefold():
-        return False
-    if value.casefold() not in message.casefold():
-        return False
-    return True
+        return "unsupported city"
+    return None
 
 
 class Slice2Conversation:
@@ -107,6 +113,7 @@ class Slice2Conversation:
         self.ai_enabled = ai_function is not None
         self.ai_call_count = 0
         self.ai_failure_reason = None
+        self.dropped_updates = []
         self.pending_field = "description"
         self.idk_count = {}
         self.manual_correction_fields = None
@@ -224,9 +231,12 @@ class Slice2Conversation:
 
     def _apply_updates(self, message, updates):
         for update in updates:
-            if not update_is_supported(update, message):
+            reason = update_rejection_reason(update, message)
+            field = update.get("field") if isinstance(update, dict) else None
+            if reason is not None:
+                safe_field = field if field in EXTRACT_FIELDS else "unknown"
+                self.dropped_updates.append({"field": safe_field, "reason": reason})
                 continue
-            field = update["field"]
             value = update["value"].strip()
             if field == "problem_type":
                 value = value.casefold()
@@ -235,6 +245,7 @@ class Slice2Conversation:
             try:
                 self.form.set_answer(field, value)
             except ValueError:
+                self.dropped_updates.append({"field": field, "reason": "field validation failed"})
                 continue
         self._refresh_summary()
 

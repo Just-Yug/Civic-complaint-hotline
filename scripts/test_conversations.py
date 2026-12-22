@@ -157,6 +157,12 @@ def run():
         print("Actual:  ", json.dumps(actual, ensure_ascii=False))
         print("Actual summary:  ", actual["summary"])
         print("Failed checks:", ", ".join(failed_checks) if failed_checks else "none")
+        dropped = conversation.dropped_updates
+        if dropped:
+            safe_notes = ", ".join(f"{item['field']}: {item['reason']}" for item in dropped)
+            print("Dropped updates:", safe_notes)
+        else:
+            print("Dropped updates: none")
         print(f"AI calls: {conversation.ai_call_count}")
         if index < len(CASES):
             time.sleep(15)
